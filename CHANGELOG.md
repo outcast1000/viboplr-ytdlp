@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.32.0
+- **Search YouTube from Cmd+K.** Viboplr's global search offers "Search “x” in YouTube", which opens the search view with your words already searched. Nothing is searched on YouTube while you type, only when you pick it. Older Viboplr versions don't show it.
+- The sidebar entry is now called **YouTube**. The plugin, its settings and its providers keep the yt-dlp name.
+
 ## v1.31.4
 - **Download…** now says it's a download, so Viboplr groups it with the other plugins' downloads in one menu row ("Download ▸ qBittorrent / rqbit / Soulseek / yt-dlp") instead of a separate yt-dlp entry. Older Viboplr versions show the menu as before.
 
