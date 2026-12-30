@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.33.0
 - **"Watch YouTube video" no longer replaces your queue.** The video plays next, after the song that's playing, and the rest of the queue stays as it was. On Viboplr versions that can't start a plugin's track next, the video is added after the current track and a notice says so.
 - **The video keeps the song's names.** It shows the title, artist and album of the song you right-clicked, not the upload's "Artist - Song (Official Video)" and channel name, so liking it likes the song, the play scrobbles as the song, and lyrics and Now Playing info find the song.
 
