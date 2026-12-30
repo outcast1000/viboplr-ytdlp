@@ -23,7 +23,12 @@ from YouTube, SoundCloud, Bandcamp, Vimeo and 1000+ other sites via
   Next) and drag-to-queue work like any other track.
 - **"Watch YouTube video" on any track.** A right-click action on every track
   (library, queue, playlists, search results, similar tracks) searches YouTube by
-  the track's title + artist and plays the top match as a video in the theater.
+  the track's title + artist and plays the top match as a video in the theater,
+  next: it goes in after the playing track and the rest of the queue stays. The
+  video keeps the song's title, artist and album, so liking it likes the song and
+  the play scrobbles as the song. (Viboplr versions without `playback.playNext`
+  get the video added after the current track, with a notice, instead of
+  started.)
 - **Hybrid playback.** Tracks stream directly whenever possible (a single yt-dlp
   extraction yields the stream URL and the request headers it needs) or
   download-then-play. Switch to **Download then play** in the plugin settings for

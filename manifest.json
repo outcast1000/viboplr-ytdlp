@@ -74,7 +74,7 @@
   ],
   "contributes": {
     "assistant": {
-      "instructions": "Play music/video from YouTube, SoundCloud, Bandcamp and 1000+ sites via yt-dlp (requires the yt-dlp binary — Extensions → Tools). Flow: search (deliberate calls only — each one costs a yt-dlp run against the site) → pick a result → play_url with its url. play_url also takes a user-pasted link directly, and a playlist/album URL fans out into its tracks. For 'find this track's video' there is also the fire-and-forget context-menu action ytdlp-watch-video (plugin_actions action=invoke), which searches by title+artist and plays the top hit in one step.",
+      "instructions": "Play music/video from YouTube, SoundCloud, Bandcamp and 1000+ sites via yt-dlp (requires the yt-dlp binary — Extensions → Tools). Flow: search (deliberate calls only — each one costs a yt-dlp run against the site) → pick a result → play_url with its url. play_url also takes a user-pasted link directly, and a playlist/album URL fans out into its tracks. For 'find this track's video' there is also the fire-and-forget context-menu action ytdlp-watch-video (plugin_actions action=invoke), which searches by title+artist and plays the top hit next, keeping the queue and the song's names.",
       "tools": [
         {
           "name": "search",

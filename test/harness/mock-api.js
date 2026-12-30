@@ -66,7 +66,7 @@ function execMatches(entry, cmd, args) {
 
 function makeApi(config) {
   config = config || {};
-  const calls = { exec: [], log: [], setViewData: [], playTracks: [], insertTracks: [], enqueue: [], requestAction: [], showNotification: [], qualitiesPrimes: [] };
+  const calls = { exec: [], log: [], setViewData: [], playTracks: [], insertTracks: [], playNext: [], enqueue: [], requestAction: [], showNotification: [], qualitiesPrimes: [] };
   const handlers = {};
   const storage = makeStorage(config.storage);
   const execRules = config.exec || [];
@@ -124,6 +124,11 @@ function makeApi(config) {
       onResolveStoryboard: (scheme, fn) => { handlers["storyboard:" + scheme] = fn; },
       playTracks: (tracks, startIndex, context) => { calls.playTracks.push({ tracks, startIndex, context }); },
       insertTracks: (tracks, position) => { calls.insertTracks.push({ tracks, position }); },
+      // Newer-host surface, offered only when a test asks for it, so the default
+      // mock stays an older host: `config.playNext` adds api.playback.playNext,
+      // `config.queue` ({ tracks, index }) adds api.playback.getQueue.
+      ...(config.playNext ? { playNext: (track) => { calls.playNext.push(track); } } : {}),
+      ...(config.queue ? { getQueue: () => config.queue } : {}),
     },
     downloads: {
       onResolveByUri: (id, fn) => { handlers["uri:" + id] = fn; },

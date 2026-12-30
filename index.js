@@ -319,6 +319,47 @@ function buildTrack(c, isVideo) {
   };
 }
 
+// "Watch YouTube video" queues the SONG the user picked, played from the video
+// found for it. The names come from the menu target, not the upload ("Artist -
+// Song (Official Video)", the uploader): likes, the scrobble, lyrics and Now
+// Playing info key on title + artist, so a video named after itself would like,
+// scrobble and look up a different song. Everything that describes the SOURCE —
+// the ref, the kind, the thumbnail, the video's own length — stays the video's.
+// parseTrackTitle (via buildTrack) is still right for searches and the sidebar
+// view, where there is no song to name the result after.
+function buildWatchTrack(c, target) {
+  var t = buildTrack(c, true);
+  t.title = target.title;
+  t.artist_name = target.artistName || null;
+  t.album_title = target.albumTitle || null;
+  return t;
+}
+
+// Play a watched video next without touching the rest of the queue. Returns how
+// it landed, so the caller can say so:
+//   "next"     — the host's playNext inserted it after the playing entry and
+//                started it (the canonical insert-next-and-play, vibo#183).
+//   "played"   — the queue was empty, so playing it replaces nothing.
+//   "inserted" — an older host: inserted after the playing entry (or appended
+//                when the host can't report the queue), NOT started. Never
+//                playTracks here — that replaced the user's whole queue for a
+//                "watch this" click, which is what this exists to stop.
+function playWatchTrackNext(api, track) {
+  var pb = api.playback;
+  if (typeof pb.playNext === "function") {
+    pb.playNext(track);
+    return "next";
+  }
+  var q = typeof pb.getQueue === "function" ? pb.getQueue() : null;
+  if (q && q.tracks && q.tracks.length === 0) {
+    pb.playTracks([track], 0);
+    return "played";
+  }
+  var pos = q && q.tracks && typeof q.index === "number" ? q.index + 1 : -1;
+  pb.insertTracks([track], pos);
+  return pos === -1 ? "appended" : "inserted";
+}
+
 // Split tracks into those not yet in the queue and the ones that are, by
 // `path` — exactly the key the host's own duplicate check compares. Used by the
 // play_url assistant tool: newer hosts answer a duplicate insertTracks with a
@@ -1615,11 +1656,14 @@ async function searchByMetadata(api, title, artistName, durationSecs, profileKin
 }
 
 // Context-menu "Watch YouTube video": search YouTube by the track's metadata and
-// play the top hit as a VIDEO in the theater. Always searches YouTube (the video
+// play the top hit as a VIDEO in the theater, NEXT — after the playing entry,
+// with the rest of the queue kept (playWatchTrackNext). The queued entry carries
+// the target's names (buildWatchTrack). Always searches YouTube (the video
 // source), NOT the configurable fallback resolver, and always ranks with the
 // VIDEO profile. Feedback is a notification (context-menu actions have no loading
 // modal); errors surface the same way and never throw.
-async function watchVideoFor(api, title, artistName) {
+async function watchVideoFor(api, target) {
+  var title = target.title, artistName = target.artistName || null;
   await ensureToolStatus(api);
   if (!ytDlpVersion) {
     api.ui.showNotification("yt-dlp isn't installed — see Extensions → Tools.");
@@ -1640,8 +1684,13 @@ async function watchVideoFor(api, title, artistName) {
     }
     // The queued track resolves its own stream on play (the ytdlp:// resolver
     // above), so this trace ends at the pick — the stream resolve gets its own.
-    traceDone(trace, "queued " + cand.url);
-    api.playback.playTracks([buildTrack(cand, true)], 0);
+    // The video's own title goes here, where it describes the source; the
+    // queued entry is named after the song.
+    var landed = playWatchTrackNext(api, buildWatchTrack(cand, target));
+    traceDone(trace, (landed === "next" || landed === "played" ? "playing " : "queued ")
+      + "“" + (cand.title || cand.url) + "” " + cand.url);
+    if (landed === "inserted") api.ui.showNotification("Added the video after the current track.");
+    else if (landed === "appended") api.ui.showNotification("Added the video to the end of the queue.");
   } catch (e) {
     traceDone(trace, "threw — " + errText(e), "error");
     api.log("error", "Watch video failed: " + errText(e), "ytdlp");
@@ -3277,7 +3326,7 @@ async function activate(api) {
   // similar tracks). The target carries title/artistName — no DB id needed.
   api.contextMenu.onAction("ytdlp-watch-video", function (target) {
     if (!target || !target.title) return;
-    watchVideoFor(api, target.title, target.artistName || null);
+    watchVideoFor(api, target);
   });
 
   // ---- Context menu: "Download with yt-dlp" (universal track action) ----
@@ -5649,6 +5698,8 @@ return {
   _formatProfileScore: formatProfileScore,
   _buildResultRow: buildResultRow,
   _buildTrack: buildTrack,
+  _buildWatchTrack: buildWatchTrack,
+  _playWatchTrackNext: playWatchTrackNext,
   _encodeRef: encodeRef,
   _decodeRef: decodeRef,
   _cacheStem: cacheStem,

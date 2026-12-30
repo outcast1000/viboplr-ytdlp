@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- **"Watch YouTube video" no longer replaces your queue.** The video plays next, after the song that's playing, and the rest of the queue stays as it was. On Viboplr versions that can't start a plugin's track next, the video is added after the current track and a notice says so.
+- **The video keeps the song's names.** It shows the title, artist and album of the song you right-clicked, not the upload's "Artist - Song (Official Video)" and channel name, so liking it likes the song, the play scrobbles as the song, and lyrics and Now Playing info find the song.
+
 ## v1.32.0
 - **Search YouTube from Cmd+K.** Viboplr's global search offers "Search “x” in YouTube", which opens the search view with your words already searched. Nothing is searched on YouTube while you type, only when you pick it. Older Viboplr versions don't show it.
 - The sidebar entry is now called **YouTube**. The plugin, its settings and its providers keep the yt-dlp name.

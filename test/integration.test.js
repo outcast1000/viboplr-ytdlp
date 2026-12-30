@@ -421,19 +421,78 @@ test("sidebar Play produces an AUDIO track; Watch produces a VIDEO track", async
   assert.equal(api.calls.playTracks[1].tracks[0].kind, "video");
 });
 
-test("context-menu 'Watch YouTube video' searches YouTube and plays a VIDEO track", async () => {
-  const { api } = await activated({ exec: toolsPresent(BEHAVIOR) });
+const CREEP_TARGET = { kind: "track", title: "Creep", artistName: "Radiohead", albumTitle: "Pablo Honey" };
+const QUEUE_OF_THREE = { tracks: [{ path: "file:///a.mp3" }, { path: "file:///b.mp3" }, { path: "file:///c.mp3" }], index: 1 };
+
+async function watch(config, target) {
+  const { api, plugin } = await activated(Object.assign({ exec: toolsPresent(BEHAVIOR) }, config));
   // Universal track target — title/artist only, no DB id. Handler is sync but
   // kicks off an async YouTube search, so let it settle before asserting.
-  api._handlers["ctx:ytdlp-watch-video"]({ kind: "track", title: "Creep", artistName: "Radiohead" });
+  api._handlers["ctx:ytdlp-watch-video"](target || CREEP_TARGET);
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(api.calls.playTracks.length, 1);
-  const path = api.calls.playTracks[0].tracks[0].path;
-  assert.ok(path.startsWith("ytdlp://"), "must be a ytdlp:// ref");
-  assert.equal(api.calls.playTracks[0].tracks[0].kind, "video", "watched track must declare video");
+  return { api, plugin };
+}
+
+test("context-menu 'Watch YouTube video' queues a VIDEO named after the song, not the upload", async () => {
+  const { api, plugin } = await watch({ playNext: true, queue: QUEUE_OF_THREE });
+  assert.equal(api.calls.playNext.length, 1);
+  const t = api.calls.playNext[0];
+  // The source is the video …
+  assert.equal(t.path, plugin._encodeRef("https://www.youtube.com/watch?v=aaaaaaaaaaa"));
+  assert.equal(t.kind, "video", "watched track must declare video");
+  assert.equal(t.duration_secs, 213);
+  // … the names are the song's, so likes/scrobbles/lyrics follow the song.
+  assert.equal(t.title, "Creep");
+  assert.equal(t.artist_name, "Radiohead");
+  assert.equal(t.album_title, "Pablo Honey");
   // Always searches YouTube (ytsearch:), regardless of the Fallback source setting.
   const searched = api.calls.exec.find((c) => c.args.some((a) => typeof a === "string" && a.indexOf("ytsearch") === 0));
   assert.ok(searched, "context watch should use ytsearch:");
+});
+
+test("context-menu 'Watch YouTube video' takes the target's names even when they differ from the upload", async () => {
+  // The upload is "Radiohead - Creep"; the user's song is tagged differently.
+  const { api } = await watch({ playNext: true, queue: QUEUE_OF_THREE },
+    { kind: "track", title: "Creep (Acoustic)", artistName: "Radiohead & Friends" });
+  const t = api.calls.playNext[0];
+  assert.equal(t.title, "Creep (Acoustic)");
+  assert.equal(t.artist_name, "Radiohead & Friends");
+  assert.equal(t.album_title, null);
+});
+
+test("context-menu 'Watch YouTube video' on a host with playNext plays it next and keeps the queue", async () => {
+  const { api } = await watch({ playNext: true, queue: QUEUE_OF_THREE });
+  assert.equal(api.calls.playNext.length, 1);
+  assert.equal(api.calls.playTracks.length, 0, "must never replace the queue");
+  assert.equal(api.calls.insertTracks.length, 0);
+  // The host starts it — nothing to explain.
+  assert.ok(!api.calls.showNotification.some((m) => /Added the video/.test(m)));
+});
+
+test("context-menu 'Watch YouTube video' on an older host inserts after the playing entry and says so", async () => {
+  const { api } = await watch({ queue: QUEUE_OF_THREE });
+  assert.equal(api.calls.playTracks.length, 0, "must never replace the queue");
+  assert.equal(api.calls.insertTracks.length, 1);
+  assert.equal(api.calls.insertTracks[0].position, 2, "right after the playing entry (index 1)");
+  assert.equal(api.calls.insertTracks[0].tracks[0].title, "Creep");
+  assert.equal(api.calls.insertTracks[0].tracks[0].kind, "video");
+  assert.ok(api.calls.showNotification.includes("Added the video after the current track."));
+});
+
+test("context-menu 'Watch YouTube video' on a host without getQueue appends and says so", async () => {
+  const { api } = await watch({});
+  assert.equal(api.calls.playTracks.length, 0, "must never replace the queue");
+  assert.equal(api.calls.insertTracks.length, 1);
+  assert.equal(api.calls.insertTracks[0].position, -1);
+  assert.ok(api.calls.showNotification.includes("Added the video to the end of the queue."));
+});
+
+test("context-menu 'Watch YouTube video' with an empty queue just plays it (nothing to replace)", async () => {
+  const { api } = await watch({ queue: { tracks: [], index: 0 } });
+  assert.equal(api.calls.playTracks.length, 1);
+  assert.equal(api.calls.playTracks[0].tracks[0].title, "Creep");
+  assert.equal(api.calls.insertTracks.length, 0);
+  assert.ok(!api.calls.showNotification.some((m) => /Added the video/.test(m)));
 });
 
 test("context-menu 'Watch YouTube video' notifies and does not play when yt-dlp is unavailable", async () => {
@@ -441,6 +500,7 @@ test("context-menu 'Watch YouTube video' notifies and does not play when yt-dlp 
   api._handlers["ctx:ytdlp-watch-video"]({ kind: "track", title: "Creep", artistName: "Radiohead" });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(api.calls.playTracks.length, 0);
+  assert.equal(api.calls.insertTracks.length, 0);
   assert.ok(api.calls.showNotification.some((m) => /yt-dlp isn't installed/.test(m)));
 });
 
