@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.33.1
+- **One refused request no longer looks like an outage.** When YouTube answers a video's quality list with its "confirm you're not a bot" check, the plugin tries once more after two seconds, so the video usually still plays in full quality instead of 360p. The rate-limit message now appears only when nothing could be played. If only the low-quality stream came through, the message says which quality you got.
+
 ## v1.33.0
 - **"Watch YouTube video" no longer replaces your queue.** The video plays next, after the song that's playing, and the rest of the queue stays as it was. On Viboplr versions that can't start a plugin's track next, the video is added after the current track and a notice says so.
 - **The video keeps the song's names.** It shows the title, artist and album of the song you right-clicked, not the upload's "Artist - Song (Official Video)" and channel name, so liking it likes the song, the play scrobbles as the song, and lyrics and Now Playing info find the song.
