@@ -113,6 +113,59 @@ test("YouTube bot gate on stream resolve notifies the user ONCE per session", as
   assert.equal(gate.length, 1, "notified exactly once, not per failure");
 });
 
+// The format list (`-j`) refused by the bot check, with the muxed fallback behind
+// it. `list` answers each `-j` call in turn (the last one repeats).
+const GATE = { exitCode: 1, stderr: "ERROR: [youtube] x: Sign in to confirm you’re not a bot." };
+const MUXED = { exitCode: 0, stdout: "https://direct.example/muxed.mp4\nytdlp-fmt\t18\tmp4\tavc1\tmp4a\t360\t148\thttps\t18\tNA\n" };
+async function gatedResolve(list, direct) {
+  const { api, plugin: p } = await activated({
+    exec: rules([{ match: { cmd: "yt-dlp", argsInclude: ["%(urls)s"] }, result: direct }]),
+    fetch: { "direct.example": { status: 200 } },
+  });
+  const exec = api.system.exec;
+  const listCalls = [];
+  api.system.exec = (cmd, args, opts) => {
+    if (!args.includes("-j")) return exec(cmd, args, opts);
+    listCalls.push(args);
+    return Promise.resolve({ stdout: "", stderr: "", ...list[Math.min(listCalls.length, list.length) - 1] });
+  };
+  const id = p._encodeRef("https://www.youtube.com/watch?v=aaaaaaaaaaa").slice("ytdlp://".length);
+  const res = await api._handlers["streamuri:ytdlp"](id, null, { video: true, externalAudio: true });
+  return { res, lists: listCalls.length, notices: api.calls.showNotification };
+}
+
+test("a format list refused once by the bot check is retried, silently", async () => {
+  const formats = [
+    { format_id: "137", protocol: "https", url: "https://x.example/v.mp4", ext: "mp4", vcodec: "avc1.640028", acodec: "none", height: 1080 },
+    { format_id: "140", protocol: "https", url: "https://x.example/a.m4a", ext: "m4a", vcodec: "none", acodec: "mp4a.40.2", abr: 128 },
+  ];
+  const { res, lists, notices } = await gatedResolve([GATE, { exitCode: 0, stdout: JSON.stringify({ formats }) }], MUXED);
+  assert.equal(lists, 2);
+  assert.ok(res.candidates.some((c) => c.url === "https://x.example/v.mp4"), "the full menu, not the muxed fallback");
+  assert.deepEqual([...notices], []);
+});
+
+test("bot check on the list but the fallback plays: names the quality, no outage warning", async () => {
+  const { res, lists, notices } = await gatedResolve([GATE], MUXED);
+  assert.equal(lists, 2, "one retry, no more");
+  assert.equal(res.candidates[0].url, "https://direct.example/muxed.mp4");
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /only gave us 360p/);
+});
+
+test("bot check on the list and the fallback: the rate-limit warning", async () => {
+  const { res, notices } = await gatedResolve([GATE], GATE);
+  assert.equal(res, null);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /rate-limiting/);
+});
+
+test("a list that fails for another reason is not retried", async () => {
+  const { lists, notices } = await gatedResolve([{ exitCode: 1, stderr: "ERROR: Unsupported URL" }], MUXED);
+  assert.equal(lists, 1);
+  assert.equal(notices.length, 0);
+});
+
 test("audio resolve does NOT fall back to the HLS master (audio extraction failure fails cleanly)", async () => {
   const { api, plugin: p } = await activated({
     exec: rules([

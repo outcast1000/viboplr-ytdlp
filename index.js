@@ -486,12 +486,32 @@ async function withOutdatedHint(api, message) {
 // bot"): every extraction fails for a while, playback silently falls back
 // (e.g. to a local audio copy of the song) and searches return nothing — with
 // no clue why. Surface it ONCE per session as a notification.
+//
+// Call it only where the request has really failed. The check is often a single
+// refusal that the next request doesn't get, so a caller with something left to
+// try (enumerateFormats: a retry, then the single muxed stream) must not
+// announce an outage, and neither must background work the user never asked for
+// (storyboards).
 var botGateNotified = false;
+function isBotGate(stderr) { return /sign in to confirm/i.test(stderr || ""); }
 function noteBotGate(api, stderr) {
-  if (botGateNotified || !/sign in to confirm/i.test(stderr || "")) return;
+  if (botGateNotified || !isBotGate(stderr)) return;
   botGateNotified = true;
   api.log("warn", "YouTube bot gate detected — extractions will fail until it lifts", "ytdlp");
   api.ui.showNotification("YouTube is temporarily rate-limiting this device (sign-in / bot check). YouTube playback, search and downloads may fail for a while.");
+}
+
+// The other outcome of a bot check: the format list was refused (retry
+// included) but the single muxed stream came through, on YouTube 360p. The video
+// plays, so say what the user got instead of announcing an outage. Once per
+// session, like the warning above.
+var reducedQualityNotified = false;
+function noteReducedQuality(api, trace, playable) {
+  if (reducedQualityNotified || !trace || !trace.formatsGated) return;
+  if (!playable || !playable.url || !playable.height) return;
+  if (maxVideoHeight && playable.height >= maxVideoHeight) return; // as good as the user asked for
+  reducedQualityNotified = true;
+  api.ui.showNotification("YouTube only gave us " + Math.round(playable.height) + "p this time. Play the video again later for better quality.");
 }
 
 // ---------------------------------------------------------------------------
@@ -973,19 +993,10 @@ function offeredAvailableAt(formats, candidates) {
   return latestAvailableAt((formats || []).filter(function (f) { return f && offered[f.url]; }));
 }
 
-// Honours the trace's resolve signal like execLogged does: once the host has
-// stopped waiting, the wait ends at once and throws "Cancelled", rather than
-// sleeping on to hand a URL to nobody.
-async function waitForStreamRelease(availableAt, trace) {
-  var ms = streamReleaseWaitMs(availableAt, Date.now());
-  if (!ms) return;
-  var signal = trace && trace.signal;
-  if (signal && signal.aborted) {
-    traceLog(trace, "info", "release wait skipped — the host stopped waiting for this resolve");
-    throw new Error("Cancelled");
-  }
-  var settle = traceStep(trace, "wait for YouTube to release the stream");
-  var cancelled = await new Promise(function (resolve) {
+// Sleep, ending early when `signal` aborts. Resolves true when it was aborted.
+function abortableDelay(ms, signal) {
+  if (signal && signal.aborted) return Promise.resolve(true);
+  return new Promise(function (resolve) {
     var onAbort = null;
     var timer = setTimeout(function () {
       if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -1000,6 +1011,21 @@ async function waitForStreamRelease(availableAt, trace) {
       signal.addEventListener("abort", onAbort);
     }
   });
+}
+
+// Honours the trace's resolve signal like execLogged does: once the host has
+// stopped waiting, the wait ends at once and throws "Cancelled", rather than
+// sleeping on to hand a URL to nobody.
+async function waitForStreamRelease(availableAt, trace) {
+  var ms = streamReleaseWaitMs(availableAt, Date.now());
+  if (!ms) return;
+  var signal = trace && trace.signal;
+  if (signal && signal.aborted) {
+    traceLog(trace, "info", "release wait skipped — the host stopped waiting for this resolve");
+    throw new Error("Cancelled");
+  }
+  var settle = traceStep(trace, "wait for YouTube to release the stream");
+  var cancelled = await abortableDelay(ms, signal);
   if (cancelled) {
     settle("cancelled — the host stopped waiting for this resolve", "info");
     throw new Error("Cancelled");
@@ -2254,7 +2280,7 @@ async function getDirectUrl(api, url, isVideo, trace) {
       var picked = parseChosenFormat(res.stdout);
       var chosen = describeChosenFormat(picked);
       settle("got a stream — " + chosen + (out.headers ? " · " + Object.keys(out.headers).length + " header(s)" : " · no headers"));
-      return { url: out.url, headers: out.headers, availableAt: picked ? picked.availableAt : null };
+      return { url: out.url, headers: out.headers, availableAt: picked ? picked.availableAt : null, height: picked ? picked.height : null };
     }
   }
   if (res.exitCode !== 0) {
@@ -2265,7 +2291,6 @@ async function getDirectUrl(api, url, isVideo, trace) {
     settle("exit 0 but no usable URL — likely SABR/PO-token", "warn");
     console.warn("[ytdlp] direct stream returned no usable URL");
   }
-  noteBotGate(api, res.stderr);
   // Some sites (e.g. Reddit) have NO muxed video+audio format at all — only
   // split DASH/HLS streams — so `best` matches nothing. The HLS MASTER
   // playlist is one URL carrying the video renditions + the audio group,
@@ -2274,7 +2299,9 @@ async function getDirectUrl(api, url, isVideo, trace) {
     var master = await getHlsMasterUrl(api, url, trace);
     if (master) return { url: master, headers: null };
   }
-  // Nothing playable came out of this source. Probe only HERE, not at the
+  // Nothing playable came out of this source.
+  noteBotGate(api, res.stderr);
+  // Probe only HERE, not at the
   // classification above: for video the HLS master often rescues the resolve,
   // and diagnosing a failure that then succeeded would be noise.
   maybeDeepDiagnostics(api, url, res.stderr, trace);
@@ -2578,7 +2605,7 @@ async function resolveStoryboard(api, url, refId) {
   // a 10 s host timeout, so how long it took is the whole diagnosis.
   try { res = await execLogged(api, null, "storyboard", args, { cwd: null }); }
   catch (e) { api.log("warn", "storyboard: yt-dlp exec failed: " + errText(e), "ytdlp"); return null; }
-  if (res.exitCode !== 0 || !res.stdout) { noteBotGate(api, res.stderr); return null; }
+  if (res.exitCode !== 0 || !res.stdout) return null; // background work: execLogged logged it, no notice
 
   var board;
   try {
@@ -2631,18 +2658,33 @@ async function resolveStoryboard(api, url, refId) {
 // Enumerate a source's streams as a StreamCandidate menu via ONE `yt-dlp -j`
 // call (formats carry directly-usable URLs). Returns [] on any failure so the
 // caller can fall back to the single-stream muxed path.
+//
+// A bot check gets ONE retry after a short pause: it often refuses a single
+// request, and giving up on the list costs the user the picture (the muxed
+// fallback is 360p on YouTube). Once per resolve, not per upload tried, so a
+// real outage costs one extra request and the resolve stays inside the host's
+// timeout. If it is still refused, `trace.formatsGated` tells the caller why.
+var BOT_GATE_RETRY_MS = 2000;
 async function enumerateFormats(api, url, maxHeight, trace) {
   var args = ["-j", "--no-warnings", "--no-playlist", url];
   var settle = traceStep(trace, "enumerate formats");
   var res;
-  try { res = await execLogged(api, trace, "formats-json", args, { cwd: null }); }
+  try {
+    res = await execLogged(api, trace, "formats-json", args, { cwd: null });
+    if (res.exitCode !== 0 && isBotGate(res.stderr) && trace && !trace.gateRetried) {
+      trace.gateRetried = true;
+      traceLog(trace, "info", "YouTube asked for a bot check — trying once more in " + fmtMs(BOT_GATE_RETRY_MS));
+      if (await abortableDelay(BOT_GATE_RETRY_MS, trace.signal)) throw new Error("Cancelled");
+      res = await execLogged(api, trace, "formats-json retry", args, { cwd: null });
+    }
+  }
   catch (e) {
     settle("exec failed — " + errText(e), "warn");
     return [];
   }
   if (res.exitCode !== 0 || !res.stdout) {
     settle("no format list (exit " + res.exitCode + ")", "warn");
-    noteBotGate(api, res.stderr);
+    if (trace && isBotGate(res.stderr)) trace.formatsGated = true;
     return [];
   }
   try {
@@ -2844,7 +2886,7 @@ async function resolvePlayable(api, url, isVideo, fresh, trace) {
       // A preload can cache a URL seconds before the play asks for it again —
       // still inside its release wait.
       await waitForStreamRelease(hit.availableAt, trace);
-      return { url: hit.url, downloaded: false, headers: hit.headers };
+      return { url: hit.url, downloaded: false, headers: hit.headers, height: hit.height || null };
     }
     cacheSettle("miss");
     var direct = await getDirectUrl(api, url, isVideo, trace);
@@ -2866,13 +2908,13 @@ async function resolvePlayable(api, url, isVideo, fresh, trace) {
       // null = the URL is already near its own deadline, so caching it would
       // only guarantee a dead hit later. Play it now, resolve again next time.
       if (expiresAt) {
-        cachePut(streamUrlCache, key, { url: direct.url, headers: direct.headers || null, availableAt: direct.availableAt || null }, expiresAt, CACHE_MAX_ENTRIES);
+        cachePut(streamUrlCache, key, { url: direct.url, headers: direct.headers || null, availableAt: direct.availableAt || null, height: direct.height || null }, expiresAt, CACHE_MAX_ENTRIES);
       }
       await waitForStreamRelease(direct.availableAt, trace);
       logLine(api, trace, "info", "signed URL " + (expiresAt
         ? "cached until it expires in " + Math.round((expiresAt - Date.now()) / 60000) + " min"
         : "not cached — already near its own expiry"));
-      return { url: direct.url, downloaded: false, headers: direct.headers || null };
+      return { url: direct.url, downloaded: false, headers: direct.headers || null, height: direct.height || null };
     }
     logLine(api, trace, "warn", "direct stream unavailable: " + url);
     return null;
@@ -3135,6 +3177,7 @@ async function resolveFallbackCandidate(api, cand, title, artistName, preferVide
     // (unlike the by-URI candidate list) has no other way to carry them.
     if (vid) {
       rememberPick(title, artistName, cand, true, Date.now());
+      noteReducedQuality(api, trace, vid);
       traceDone(trace, "single video stream" + (vid.downloaded ? " (downloaded)" : ""));
       return { url: vid.url, label: "yt-dlp (video)", sourceUrl: cand.url, video: true, headers: vid.headers || undefined };
     }
@@ -3265,6 +3308,7 @@ async function activate(api) {
       }
       var playable = await resolvePlayable(api, ref.url, wantVideo, opts && opts.fresh, trace);
       var result = streamUriResult(playable, wantVideo, ref.url);
+      if (wantVideo) noteReducedQuality(api, trace, playable);
       // A ytdlp:// track names one upload, so a refused one has no other to try.
       traceDone(trace, result ? "single stream" + (playable.downloaded ? " (downloaded)" : "")
         : playable && playable.refused ? "the site refuses this upload's streams" : "no playable stream",
@@ -5660,7 +5704,7 @@ function deactivate() {
   if (toolRecheckTimer) { clearTimeout(toolRecheckTimer); toolRecheckTimer = null; }
   inFlightFiles = {}; lastSourceFile = null;
   tabState = {}; searching = false; searchingSource = null; searchGen = 0;
-  botGateNotified = false; deepDiagnosticsRun = false; lastResolve = null;
+  botGateNotified = false; reducedQualityNotified = false; deepDiagnosticsRun = false; lastResolve = null;
   // Drop both caches: a disable/enable cycle is the user's way of saying "start
   // over", and a stale signed URL surviving it would be the first thing to fail.
   streamUrlCache = {}; searchCache = {}; infoCache = {}; recentPicks = {};
