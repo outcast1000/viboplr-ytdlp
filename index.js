@@ -500,7 +500,7 @@ function noteBotGate(api, stderr) {
   api.log("warn", "YouTube bot gate detected — extractions will fail until it lifts", "ytdlp");
   api.ui.showNotification("YouTube is temporarily rate-limiting this device (sign-in / bot check). YouTube playback, search and downloads may fail for a while."
     + (signInRefused ? " It refused your YouTube sign-in too — sign in again under Settings → yt-dlp."
-      : hostCanSignIn(api) && !signedIn ? " Signing in to YouTube under Settings → yt-dlp can get playback past it." : ""));
+      : hostCanSignIn(api) && !signedIn ? " Signing in to YouTube under Settings → yt-dlp can get past it." : ""));
 }
 
 // ---------------------------------------------------------------------------
@@ -510,8 +510,9 @@ function noteBotGate(api, stderr) {
 // and the session (`api.system.siteSignIn`) and runs yt-dlp with it when asked
 // (`exec`'s `signIn`); this plugin never sees the cookies. Used only after
 // YouTube refused an anonymous request, because every signed-in one is traffic
-// on the user's account, and only for playback: the host accepts nothing but
-// read-only arguments for such a run, so a download can't use it.
+// on the user's account. The host accepts nothing but read-only arguments for
+// such a run, so a download signs in for the lookup alone (execDownload).
+// Searches don't use it: the bot check doesn't refuse them.
 var SIGN_IN_SITE = "youtube.com";
 // After a refusal that signing in got past, go straight to the signed-in
 // request for this long: trying anonymously first costs ~5s a song. Not extended
@@ -2168,7 +2169,7 @@ async function downloadForDownload(api, url, opts, trace) {
     var args = buildDownloadArgs({ url: url, video: opts.video, audioFormat: opts.audioFormat, maxHeight: opts.maxHeight }, outDir, convSeq++, !!ffmpegVersion);
     var label = "download attempt " + attemptNo + (why ? " (" + why + ")" : "");
     try {
-      return await execLogged(api, trace, label, args, { cwd: null, onOutput: onOutput });
+      return await execDownload(api, trace, label, args, { cwd: null, onOutput: onOutput });
     } catch (e) {
       var msg = errText(e);
       // The host kills the process when the user cancels the download. That is
@@ -2180,7 +2181,7 @@ async function downloadForDownload(api, url, opts, trace) {
   };
   var settle = traceStep(trace, "download " + (opts.video ? "video" : opts.audioFormat ? "audio → " + opts.audioFormat : "audio (original)"));
   var res = await attempt();
-  if (res.exitCode !== 0 && /HTTP Error 403|403 Forbidden/i.test(res.stderr || "")) {
+  if (res.exitCode !== 0 && isMediaForbidden(res.stderr)) {
     // A 403 on the media URLs is usually YouTube's transient PO-token/SABR
     // gate on the just-minted URLs; a NEW extraction mints fresh URLs and
     // often passes. Retry once before giving up.
@@ -2329,6 +2330,46 @@ async function execGateRetry(api, trace, label, args) {
   traceLog(trace, "info", "YouTube asked for a bot check — trying once more in " + fmtMs(BOT_GATE_RETRY_MS));
   if (await abortableDelay(BOT_GATE_RETRY_MS, trace.signal)) throw new Error("Cancelled");
   return execLogged(api, trace, label + " retry", args, { cwd: null });
+}
+
+// Run a download. `args` ends with the URL. When YouTube refuses it with a bot
+// check and the user is signed in, look the video up signed in and download from
+// that answer: the media links in it need no sign-in, so the run that writes
+// files never has the session.
+async function execDownload(api, trace, label, args, opts) {
+  var canSignIn = signedIn && isSignInUrl(args[args.length - 1]);
+  if (canSignIn && Date.now() < signedInFirstUntil) {
+    var first = await downloadFromSignedInLookup(api, trace, label, args, opts);
+    // A 403 on the media is the caller's to retry, with a fresh lookup.
+    if (first && (first.exitCode === 0 || isMediaForbidden(first.stderr))) return first;
+    canSignIn = false; // had its turn
+  }
+  var res = await execLogged(api, trace, label, args, opts);
+  if (res.exitCode === 0 || !isBotGate(res.stderr) || !canSignIn) return res;
+  traceLog(trace, "info", "YouTube asked for a bot check — looking the video up with your YouTube sign-in");
+  var signed = await downloadFromSignedInLookup(api, trace, label, args, opts);
+  if (signed && signed.exitCode === 0) signedInFirstUntil = Date.now() + SIGNED_IN_FIRST_MS;
+  return signed || res;
+}
+
+function isMediaForbidden(stderr) { return /HTTP Error 403|403 Forbidden/i.test(stderr || ""); }
+
+// The download's result, the failed lookup's, or null when there was no
+// signed-in lookup to download from.
+async function downloadFromSignedInLookup(api, trace, label, args, opts) {
+  var url = args[args.length - 1];
+  var info = await execSignedIn(api, trace, "info-json", ["-j", "--no-warnings", "--no-playlist", url]);
+  if (!info || info.exitCode !== 0) return info;
+  var segs = ["temp", "info." + (convSeq++) + ".json"];
+  try {
+    var path = await api.storage.files.writeText(segs, info.stdout);
+    // Without the URL: yt-dlp would look that up again, anonymously.
+    return await execLogged(api, trace, label + " (from the signed-in lookup)",
+      args.slice(0, -1).concat(["--load-info-json", path]), opts);
+  } finally {
+    try { await api.storage.files.remove(segs); }
+    catch (e) { api.log("warn", "Couldn't delete " + segs.join("/") + ": " + errText(e), "ytdlp"); }
+  }
 }
 
 // Get a direct stream URL. audio: bestaudio; video: a single muxed stream
@@ -2815,12 +2856,12 @@ async function downloadToCache(api, url, isVideo, trace) {
   var settle = traceStep(trace, "download to cache (selector " + selector + ")");
   var filePath = null;
   try {
-    var res = await execLogged(api, trace, "download attempt 1", args, { cwd: null });
-    if (res.exitCode !== 0 && /HTTP Error 403|403 Forbidden/i.test(res.stderr || "")) {
+    var res = await execDownload(api, trace, "download attempt 1", args, { cwd: null });
+    if (res.exitCode !== 0 && isMediaForbidden(res.stderr)) {
       // Transient PO-token/SABR gate on the minted URLs — a fresh extraction
       // often passes (same retry as downloadForDownload).
       logLine(api, trace, "warn", "HTTP 403 on media download — retrying with a fresh extraction");
-      res = await execLogged(api, trace, "download attempt 2 (403 retry)", args, { cwd: null });
+      res = await execDownload(api, trace, "download attempt 2 (403 retry)", args, { cwd: null });
     }
     if (res.exitCode !== 0) {
       settle("failed (exit " + res.exitCode + ") — " + stderrGist(res.stderr), "warn");
@@ -3108,7 +3149,7 @@ function rememberInfo(url, info, now) {
 async function fetchVideoInfo(api, url, trace) {
   var hit = cacheGet(infoCache, url, Date.now());
   if (hit) return hit;
-  var res = await execLogged(api, trace, "info-json", ["-j", "--no-warnings", "--no-playlist", url], { cwd: null });
+  var res = await execGateRetry(api, trace, "info-json", ["-j", "--no-warnings", "--no-playlist", url]);
   if (res.exitCode !== 0 || !res.stdout) {
     noteBotGate(api, res.stderr);
     throw new Error(await withOutdatedHint(api, classifyYtdlpError(res.stderr)));
@@ -5727,7 +5768,7 @@ function signInSettingsSection() {
       label: signingIn ? "Waiting for you to sign in…" : !signedIn ? "Not signed in"
         : signInRefused ? "YouTube refused this sign-in" : "Signed in",
       description: (signedIn && signInRefused ? "It may have expired. Sign in again to renew it. " : "")
-        + "When YouTube answers with its \"confirm you're not a bot\" check, play the song as a signed-in account instead. Other requests stay anonymous, and downloads and searches never use it. "
+        + "When YouTube answers with its \"confirm you're not a bot\" check, play or download the song as a signed-in account instead. Other requests stay anonymous, and searches never use it. "
         + "Use a spare Google account: YouTube can suspend an account used this way."
         + (signedIn ? " Signing out deletes the sign-in from this computer; the account's own device list may still show it." : ""),
       control: !signedIn ? button("Sign in…", "ytdlp-sign-in", "accent")

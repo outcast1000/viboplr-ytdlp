@@ -20,7 +20,7 @@
     "network:*": "Web indexers you add can point at any site, and seek-preview images come from whichever site hosts the video",
     "playback:read": "Check what's already queued, so an assistant's enqueue request skips songs that are already there",
     "playback:control": "Play or enqueue what you pick from yt-dlp searches, or what an assistant asks for",
-    "signin:youtube.com": "Play a song with your YouTube sign-in when YouTube refuses an anonymous request"
+    "signin:youtube.com": "Play or download a song with your YouTube sign-in when YouTube refuses an anonymous request"
   },
   "homepage": "https://github.com/outcast1000/viboplr-ytdlp",
   "updateUrl": "https://github.com/outcast1000/viboplr-ytdlp/releases/latest/download/update.json",

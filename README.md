@@ -146,9 +146,10 @@ per-host politeness gap, default 2500) and `search.headers`.
 
 YouTube sometimes refuses anonymous requests with "Sign in to confirm you're not
 a bot". **Settings → yt-dlp → YouTube sign-in** opens a sign-in window in the app;
-after that, a song refused that way is played signed in, and so are the next
-songs for ten minutes. Everything else stays anonymous, and downloads and
-searches never use the sign-in.
+after that, a song refused that way is played or downloaded signed in, and so
+are the next ones for ten minutes. Everything else stays anonymous, and searches
+never use the sign-in. A download signs in only to look the video up; the run
+that fetches the file has no session.
 
 - Use a **spare Google account**. YouTube can suspend an account used this way.
 - The app keeps the session and runs yt-dlp with it (`api.system.siteSignIn`,

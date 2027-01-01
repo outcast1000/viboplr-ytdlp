@@ -108,3 +108,69 @@ test("isSignInUrl matches YouTube links only", () => {
   for (const u of ["https://www.youtube.com/watch?v=a", "https://music.youtube.com/watch?v=a", "https://youtu.be/a"]) assert.ok(p._isSignInUrl(u), u);
   for (const u of ["http://www.youtube.com/watch?v=a", "https://youtube.com.evil.example/", "https://notyoutube.com/", "ytsearch7:x", ""]) assert.ok(!p._isSignInUrl(u), u);
 });
+
+// ---- Downloads: the lookup is signed in, the run that writes files is not ----
+
+const VIDEO = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+const INFO = { exitCode: 0, stdout: '{"id":"aaaaaaaaaaa","formats":[]}' };
+const FILE = { exitCode: 0, stdout: "T\tA\tB\t2020\tT\n/mock-plugin-data/temp/dl.1.opus\n" };
+
+async function downloads({ plain = GATE, lookup = INFO, fromInfo = FILE, signIn = { in: true }, mode }) {
+  const api = makeApi({
+    exec: [
+      { match: { cmd: "yt-dlp", argsInclude: ["--version"] }, result: { exitCode: 0, stdout: "2026.12.22" } },
+      { signedIn: true, match: { cmd: "yt-dlp", argsInclude: ["-j "] }, result: lookup },
+      { signedIn: false, match: { cmd: "yt-dlp", argsInclude: ["--load-info-json"] }, result: fromInfo },
+      { signedIn: false, match: { cmd: "yt-dlp", argsInclude: ["after_move:filepath"] }, result: plain },
+    ],
+    storage: mode ? { kv: { playbackMode: mode } } : undefined,
+    signIn,
+  });
+  const plugin = loadPlugin();
+  await plugin.activate(api);
+  const ref = plugin._encodeRef(VIDEO, false);
+  const runs = () => api.calls.exec
+    .filter((c) => c.args.includes("after_move:filepath") || c.signIn)
+    .map((c) => (c.signIn ? "signed lookup" : c.args.includes("--load-info-json") ? "from lookup" : "plain"));
+  return { api, ref, runs, download: () => api._handlers["uri:ytdlp-download"](ref, "original") };
+}
+
+test("a refused download is looked up signed in and fetched without the session", async () => {
+  const { api, runs, download } = await downloads({});
+  assert.ok((await download()).url.endsWith("/dl.1.opus"));
+  assert.deepEqual(runs(), ["plain", "signed lookup", "from lookup"]);
+  const fetchRun = api.calls.exec.find((c) => c.args.includes("--load-info-json"));
+  assert.ok(!fetchRun.args.includes(VIDEO), "the URL would make yt-dlp look it up again, anonymously");
+  assert.ok(!fetchRun.signIn);
+  assert.deepEqual(Object.keys(api._storage._dirs.temp).filter((f) => f.startsWith("info.")), [], "the lookup is deleted");
+  await download();
+  assert.deepEqual(runs().slice(3), ["signed lookup", "from lookup"], "the next one doesn't ask anonymously first");
+});
+
+test("a download YouTube allows, or one refused while signed out, never signs in", async () => {
+  const ok = await downloads({ plain: FILE });
+  await ok.download();
+  assert.deepEqual(ok.runs(), ["plain"]);
+  const out = await downloads({ signIn: { in: false } });
+  await assert.rejects(out.download(), /bot check/);
+  assert.deepEqual(out.runs(), ["plain"]);
+});
+
+test("media refused after a signed-in lookup gets one fresh lookup", async () => {
+  const { runs, download } = await downloads({ fromInfo: { exitCode: 1, stderr: "ERROR: unable to download video data: HTTP Error 403: Forbidden" } });
+  await assert.rejects(download(), /403/);
+  assert.deepEqual(runs(), ["plain", "signed lookup", "from lookup", "plain", "signed lookup", "from lookup"]);
+});
+
+test("a download whose sign-in is refused too fails with the reason", async () => {
+  const { runs, download } = await downloads({ lookup: GATE });
+  await assert.rejects(download(), /bot check/);
+  assert.deepEqual(runs(), ["plain", "signed lookup"]);
+});
+
+test("Download then play uses the signed-in lookup too", async () => {
+  const { api, ref, runs } = await downloads({ mode: "download", fromInfo: { exitCode: 0, stdout: "/mock-plugin-data/cache/abc.m4a" } });
+  const res = await api._handlers["streamuri:ytdlp"](ref.slice("ytdlp://".length));
+  assert.match(JSON.stringify(res), /abc\.m4a/);
+  assert.deepEqual(runs(), ["plain", "signed lookup", "from lookup"]);
+});
