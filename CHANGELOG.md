@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Sign in to YouTube to get past its bot check (optional).** Settings → yt-dlp → YouTube sign-in opens a sign-in window in Viboplr. When YouTube refuses an anonymous request, the plugin plays the song signed in instead, and does so straight away for the next ten minutes. Everything else stays anonymous, and downloads and searches never use it. The plugin never sees your password or cookies. Use a spare Google account: YouTube can suspend an account used this way. Older Viboplr versions don't show the setting.
+
 ## v1.33.2
 - **A song refused once by YouTube's bot check is tried again.** The quality-list retry from v1.33.1 now covers audio too: when YouTube answers with "confirm you're not a bot", the plugin waits two seconds and asks once more before giving up. If YouTube keeps refusing, the song still fails, with the same message as before.
 

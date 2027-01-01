@@ -142,6 +142,22 @@ Filters (`trim`, `regex`, `parseInt`, `parseDuration`, `prepend`, `append`,
 25), `search.timeoutMs` (2000–20000, default 10000), `search.minGapMs` (the
 per-host politeness gap, default 2500) and `search.headers`.
 
+## YouTube sign-in (optional)
+
+YouTube sometimes refuses anonymous requests with "Sign in to confirm you're not
+a bot". **Settings → yt-dlp → YouTube sign-in** opens a sign-in window in the app;
+after that, a song refused that way is played signed in, and so are the next
+songs for ten minutes. Everything else stays anonymous, and downloads and
+searches never use the sign-in.
+
+- Use a **spare Google account**. YouTube can suspend an account used this way.
+- The app keeps the session and runs yt-dlp with it (`api.system.siteSignIn`,
+  permission `signin:youtube.com`, asked the first time). The plugin never sees
+  the password or the cookies.
+- Sign out in the same place. Uninstalling the plugin also deletes the sign-in.
+
+Older app versions don't show the setting.
+
 ## Requirements
 
 - **yt-dlp** (required) — search, resolve and download.

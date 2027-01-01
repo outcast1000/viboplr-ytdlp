@@ -81,8 +81,10 @@ function makeApi(config) {
     system: {
       exec: async (cmd, args, opts) => {
         args = args || [];
-        calls.exec.push({ cmd, args });
+        calls.exec.push({ cmd, args, ...(opts && opts.signIn ? { signIn: opts.signIn } : {}) });
+        if (opts && opts.signIn && !(config.signIn && config.signIn.in)) throw new Error("Not signed in to YouTube");
         for (const rule of execRules) {
+          if (rule.signedIn != null && rule.signedIn !== !!(opts && opts.signIn)) continue;
           if (execMatches(rule, cmd, args)) {
             let r = typeof rule.result === "function" ? rule.result(cmd, args) : rule.result;
             if (r && typeof r.then === "function") r = await r;
@@ -91,6 +93,12 @@ function makeApi(config) {
         }
         return { exitCode: 1, stdout: "", stderr: "" };
       },
+      // Newer hosts only: `config.signIn` ({ in, open? }) is the stored session.
+      ...(config.signIn ? { siteSignIn: {
+        open: async () => { config.signIn.in = config.signIn.open ? await config.signIn.open() : true; return config.signIn.in; },
+        status: async () => !!config.signIn.in,
+        signOut: async () => { config.signIn.in = false; },
+      } } : {}),
       getDependency: async (name) => {
         const verArg = name === "ffmpeg" ? "-version" : "--version";
         for (const rule of execRules) {

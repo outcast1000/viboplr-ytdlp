@@ -498,7 +498,57 @@ function noteBotGate(api, stderr) {
   if (botGateNotified || !isBotGate(stderr)) return;
   botGateNotified = true;
   api.log("warn", "YouTube bot gate detected — extractions will fail until it lifts", "ytdlp");
-  api.ui.showNotification("YouTube is temporarily rate-limiting this device (sign-in / bot check). YouTube playback, search and downloads may fail for a while.");
+  api.ui.showNotification("YouTube is temporarily rate-limiting this device (sign-in / bot check). YouTube playback, search and downloads may fail for a while."
+    + (signInRefused ? " It refused your YouTube sign-in too — sign in again under Settings → yt-dlp."
+      : hostCanSignIn(api) && !signedIn ? " Signing in to YouTube under Settings → yt-dlp can get playback past it." : ""));
+}
+
+// ---------------------------------------------------------------------------
+// YouTube sign-in (optional)
+// ---------------------------------------------------------------------------
+// A signed-in request gets past the bot check. The host owns the sign-in window
+// and the session (`api.system.siteSignIn`) and runs yt-dlp with it when asked
+// (`exec`'s `signIn`); this plugin never sees the cookies. Used only after
+// YouTube refused an anonymous request, because every signed-in one is traffic
+// on the user's account, and only for playback: the host accepts nothing but
+// read-only arguments for such a run, so a download can't use it.
+var SIGN_IN_SITE = "youtube.com";
+// After a refusal that signing in got past, go straight to the signed-in
+// request for this long: trying anonymously first costs ~5s a song. Not extended
+// by those requests, so the anonymous way is tried again when it runs out.
+var SIGNED_IN_FIRST_MS = 10 * 60 * 1000;
+var signedIn = false, signingIn = false, signInRefused = false, signedInFirstUntil = 0;
+
+function hostCanSignIn(api) {
+  return !!(api.system.siteSignIn && typeof api.system.siteSignIn.open === "function");
+}
+
+// Pure: whether the host would run this link signed in. Exported for tests.
+function isSignInUrl(url) {
+  return /^https:\/\/([a-z0-9-]+\.)*(youtube\.com|youtu\.be)\//i.test(url || "");
+}
+
+async function loadSignInStatus(api) {
+  if (!hostCanSignIn(api)) return;
+  try { signedIn = await api.system.siteSignIn.status(SIGN_IN_SITE); }
+  catch (e) { signedIn = false; api.log("warn", "Couldn't read the YouTube sign-in: " + errText(e), "ytdlp"); }
+}
+
+// The signed-in run, or null when the host wouldn't start it (signed out or
+// not allowed meanwhile). A cancel still throws.
+async function execSignedIn(api, trace, label, args) {
+  var res;
+  try { res = await execLogged(api, trace, label + " (signed in)", args, { cwd: null, signIn: SIGN_IN_SITE }); }
+  catch (e) {
+    if (errText(e).trim() === "Cancelled") throw e;
+    await loadSignInStatus(api);
+    renderSettings(api);
+    return null;
+  }
+  var refused = res.exitCode !== 0 && isBotGate(res.stderr);
+  if (refused) signedInFirstUntil = 0;
+  if (refused !== signInRefused) { signInRefused = refused; renderSettings(api); }
+  return res;
 }
 
 // The other outcome of a bot check: the format list was refused (retry
@@ -2254,10 +2304,27 @@ function parseDirectOutput(stdout) {
 // often refuses a single request and serves the same one seconds later. Once per
 // resolve (`trace.gateRetried`), not per step or upload tried, so a real outage
 // costs one extra request and the resolve stays inside the host's timeout.
+// Signed in to YouTube, the signed-in request takes the place of that retry.
+// `args` ends with the URL.
 var BOT_GATE_RETRY_MS = 2000;
 async function execGateRetry(api, trace, label, args) {
+  var canSignIn = signedIn && isSignInUrl(args[args.length - 1]);
+  if (canSignIn && Date.now() < signedInFirstUntil) {
+    var first = await execSignedIn(api, trace, label, args);
+    if (first && first.exitCode === 0) return first;
+    canSignIn = false; // had its turn
+  }
   var res = await execLogged(api, trace, label, args, { cwd: null });
-  if (res.exitCode === 0 || !isBotGate(res.stderr) || !trace || trace.gateRetried) return res;
+  if (res.exitCode === 0 || !isBotGate(res.stderr)) return res;
+  if (canSignIn) {
+    traceLog(trace, "info", "YouTube asked for a bot check — trying with your YouTube sign-in");
+    var signed = await execSignedIn(api, trace, label, args);
+    if (signed) {
+      if (signed.exitCode === 0) signedInFirstUntil = Date.now() + SIGNED_IN_FIRST_MS;
+      return signed;
+    }
+  }
+  if (!trace || trace.gateRetried) return res;
   trace.gateRetried = true;
   traceLog(trace, "info", "YouTube asked for a bot check — trying once more in " + fmtMs(BOT_GATE_RETRY_MS));
   if (await abortableDelay(BOT_GATE_RETRY_MS, trace.signal)) throw new Error("Cancelled");
@@ -3236,6 +3303,8 @@ async function activate(api) {
   if (stored[8] && typeof stored[8] === "object") webIndexersDisabled = stored[8];
   if (Object.prototype.toString.call(stored[9]) === "[object Array]") customWebIndexers = stored[9];
 
+  await loadSignInStatus(api);
+
   // Startup cleanup: wipe transcoded temp files; keep cached source downloads.
   scheduleCleanup(api, true).catch(function (e) { api.log("warn", "Startup cache cleanup failed: " + (e && e.message ? e.message : e), "ytdlp"); });
 
@@ -3794,6 +3863,30 @@ async function activate(api) {
   });
 
   // ---- Settings ----
+  api.ui.onAction("ytdlp-sign-in", async function () {
+    if (!hostCanSignIn(api) || signingIn) return;
+    signingIn = true; renderSettings(api);
+    try {
+      if (await api.system.siteSignIn.open(SIGN_IN_SITE)) { signInRefused = false; botGateNotified = false; }
+    } catch (e) {
+      api.log("error", "YouTube sign-in failed: " + errText(e), "ytdlp");
+      // Saying no to the host's permission prompt is an answer, not a fault.
+      if (!/didn't allow it/.test(errText(e))) api.ui.showNotification("Couldn't sign in to YouTube: " + errText(e));
+    }
+    await loadSignInStatus(api);
+    signingIn = false; renderSettings(api);
+  });
+  api.ui.onAction("ytdlp-sign-out", async function () {
+    if (!hostCanSignIn(api)) return;
+    try { await api.system.siteSignIn.signOut(SIGN_IN_SITE); }
+    catch (e) {
+      api.log("error", "YouTube sign-out failed: " + errText(e), "ytdlp");
+      api.ui.showNotification("Couldn't sign out of YouTube: " + errText(e));
+    }
+    signInRefused = false; signedInFirstUntil = 0;
+    await loadSignInStatus(api);
+    renderSettings(api);
+  });
   api.ui.onAction("ytdlp-cache-size", async function (data) {
     var v = parseInt(typeof data === "string" ? data : data && data.value, 10);
     if (isNaN(v) || v < 0) return;
@@ -5624,6 +5717,27 @@ function renderSearchView(api) {
   api.ui.setViewData("ytdlp-search", { type: "layout", direction: "vertical", children: children }, { scrollKey: searchSource });
 }
 
+function signInSettingsSection() {
+  var button = function (label, action, variant) {
+    return { type: "button", label: label, action: action, variant: variant, disabled: signingIn };
+  };
+  return {
+    type: "section", title: "YouTube sign-in", children: [{
+      type: "settings-row",
+      label: signingIn ? "Waiting for you to sign in…" : !signedIn ? "Not signed in"
+        : signInRefused ? "YouTube refused this sign-in" : "Signed in",
+      description: (signedIn && signInRefused ? "It may have expired. Sign in again to renew it. " : "")
+        + "When YouTube answers with its \"confirm you're not a bot\" check, play the song as a signed-in account instead. Other requests stay anonymous, and downloads and searches never use it. "
+        + "Use a spare Google account: YouTube can suspend an account used this way."
+        + (signedIn ? " Signing out deletes the sign-in from this computer; the account's own device list may still show it." : ""),
+      control: !signedIn ? button("Sign in…", "ytdlp-sign-in", "accent")
+        : signInRefused ? { type: "layout", direction: "horizontal", children: [
+            button("Sign in again…", "ytdlp-sign-in", "accent"), button("Sign out", "ytdlp-sign-out", "secondary")] }
+        : button("Sign out", "ytdlp-sign-out", "secondary")
+    }]
+  };
+}
+
 function renderSettings(api) {
   api.ui.setViewData("ytdlp-settings", {
     type: "layout", direction: "vertical", children: [
@@ -5652,7 +5766,8 @@ function renderSettings(api) {
             })
           }
         }]
-      },
+      }
+    ].concat(hostCanSignIn(api) ? [signInSettingsSection()] : []).concat([
       {
         type: "section", title: "Fallback resolver", children: [{
           type: "settings-row",
@@ -5698,7 +5813,7 @@ function renderSettings(api) {
           }
         }]
       }
-    ]
+    ])
   });
 }
 
@@ -5709,6 +5824,7 @@ function deactivate() {
   if (toolRecheckTimer) { clearTimeout(toolRecheckTimer); toolRecheckTimer = null; }
   inFlightFiles = {}; lastSourceFile = null;
   tabState = {}; searching = false; searchingSource = null; searchGen = 0;
+  signedIn = false; signingIn = false; signInRefused = false; signedInFirstUntil = 0;
   botGateNotified = false; reducedQualityNotified = false; deepDiagnosticsRun = false; lastResolve = null;
   // Drop both caches: a disable/enable cycle is the user's way of saying "start
   // over", and a stale signed URL surviving it would be the first thing to fail.
@@ -5761,6 +5877,7 @@ return {
   _splitAlreadyQueued: splitAlreadyQueued,
   _decodeHtmlEntities: decodeHtmlEntities,
   _classifyYtdlpError: classifyYtdlpError,
+  _isSignInUrl: isSignInUrl,
   _warrantsDeepDiagnostics: warrantsDeepDiagnostics,
   _cacheGet: cacheGet,
   _cachePut: cachePut,
