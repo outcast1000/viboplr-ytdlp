@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.33.2
 - **A song refused once by YouTube's bot check is tried again.** The quality-list retry from v1.33.1 now covers audio too: when YouTube answers with "confirm you're not a bot", the plugin waits two seconds and asks once more before giving up. If YouTube keeps refusing, the song still fails, with the same message as before.
 
 ## v1.33.1
