@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **A song refused once by YouTube's bot check is tried again.** The quality-list retry from v1.33.1 now covers audio too: when YouTube answers with "confirm you're not a bot", the plugin waits two seconds and asks once more before giving up. If YouTube keeps refusing, the song still fails, with the same message as before.
+
 ## v1.33.1
 - **One refused request no longer looks like an outage.** When YouTube answers a video's quality list with its "confirm you're not a bot" check, the plugin tries once more after two seconds, so the video usually still plays in full quality instead of 360p. The rate-limit message now appears only when nothing could be played. If only the low-quality stream came through, the message says which quality you got.
 

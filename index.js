@@ -2250,6 +2250,20 @@ function parseDirectOutput(stdout) {
   return { url: url, headers: headers };
 }
 
+// Run a playback extraction, giving a bot check ONE retry after a short pause: it
+// often refuses a single request and serves the same one seconds later. Once per
+// resolve (`trace.gateRetried`), not per step or upload tried, so a real outage
+// costs one extra request and the resolve stays inside the host's timeout.
+var BOT_GATE_RETRY_MS = 2000;
+async function execGateRetry(api, trace, label, args) {
+  var res = await execLogged(api, trace, label, args, { cwd: null });
+  if (res.exitCode === 0 || !isBotGate(res.stderr) || !trace || trace.gateRetried) return res;
+  trace.gateRetried = true;
+  traceLog(trace, "info", "YouTube asked for a bot check — trying once more in " + fmtMs(BOT_GATE_RETRY_MS));
+  if (await abortableDelay(BOT_GATE_RETRY_MS, trace.signal)) throw new Error("Cancelled");
+  return execLogged(api, trace, label + " retry", args, { cwd: null });
+}
+
 // Get a direct stream URL. audio: bestaudio; video: a single muxed stream
 // (streamable without a local merge). Returns `{ url, headers }` or null.
 //
@@ -2269,7 +2283,7 @@ async function getDirectUrl(api, url, isVideo, trace) {
               "--print", CHOSEN_FMT_PRINT, "--no-warnings", "--no-playlist", url];
   var settle = traceStep(trace, "direct " + (isVideo ? "video" : "audio") + " URL (selector " + fmt + ")");
   var res;
-  try { res = await execLogged(api, trace, "direct-url", args, { cwd: null }); }
+  try { res = await execGateRetry(api, trace, "direct-url", args); }
   catch (e) {
     settle("exec failed — " + errText(e), "warn");
     return null;
@@ -2659,24 +2673,15 @@ async function resolveStoryboard(api, url, refId) {
 // call (formats carry directly-usable URLs). Returns [] on any failure so the
 // caller can fall back to the single-stream muxed path.
 //
-// A bot check gets ONE retry after a short pause: it often refuses a single
-// request, and giving up on the list costs the user the picture (the muxed
-// fallback is 360p on YouTube). Once per resolve, not per upload tried, so a
-// real outage costs one extra request and the resolve stays inside the host's
-// timeout. If it is still refused, `trace.formatsGated` tells the caller why.
-var BOT_GATE_RETRY_MS = 2000;
+// A bot check is retried (execGateRetry), because giving up on the list costs the
+// user the picture (the muxed fallback is 360p on YouTube). If it is still
+// refused, `trace.formatsGated` tells the caller why.
 async function enumerateFormats(api, url, maxHeight, trace) {
   var args = ["-j", "--no-warnings", "--no-playlist", url];
   var settle = traceStep(trace, "enumerate formats");
   var res;
   try {
-    res = await execLogged(api, trace, "formats-json", args, { cwd: null });
-    if (res.exitCode !== 0 && isBotGate(res.stderr) && trace && !trace.gateRetried) {
-      trace.gateRetried = true;
-      traceLog(trace, "info", "YouTube asked for a bot check — trying once more in " + fmtMs(BOT_GATE_RETRY_MS));
-      if (await abortableDelay(BOT_GATE_RETRY_MS, trace.signal)) throw new Error("Cancelled");
-      res = await execLogged(api, trace, "formats-json retry", args, { cwd: null });
-    }
+    res = await execGateRetry(api, trace, "formats-json", args);
   }
   catch (e) {
     settle("exec failed — " + errText(e), "warn");

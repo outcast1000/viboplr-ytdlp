@@ -166,6 +166,45 @@ test("a list that fails for another reason is not retried", async () => {
   assert.equal(notices.length, 0);
 });
 
+// The audio path has no format list: its one extraction is the whole resolve.
+// `direct` answers each direct-url call in turn (the last one repeats).
+async function gatedAudioResolve(direct) {
+  const { api, plugin: p } = await activated({
+    exec: rules([]),
+    fetch: { "direct.example": { status: 200 } },
+  });
+  const exec = api.system.exec;
+  let calls = 0;
+  api.system.exec = (cmd, args, opts) => {
+    if (!args.includes("%(urls)s")) return exec(cmd, args, opts);
+    calls++;
+    return Promise.resolve({ stdout: "", stderr: "", ...direct[Math.min(calls, direct.length) - 1] });
+  };
+  const id = p._encodeRef("https://www.youtube.com/watch?v=aaaaaaaaaaa", false).slice("ytdlp://".length);
+  const res = await api._handlers["streamuri:ytdlp"](id);
+  return { res, calls, notices: api.calls.showNotification };
+}
+
+test("an audio stream refused once by the bot check is retried, silently", async () => {
+  const { res, calls, notices } = await gatedAudioResolve([GATE, { exitCode: 0, stdout: "https://direct.example/a.m4a\n" }]);
+  assert.equal(calls, 2);
+  assert.equal(res.candidates[0].url, "https://direct.example/a.m4a");
+  assert.deepEqual([...notices], []);
+});
+
+test("an audio stream still refused after one retry fails with the rate-limit warning", async () => {
+  const { res, calls, notices } = await gatedAudioResolve([GATE]);
+  assert.equal(res, null);
+  assert.equal(calls, 2, "one retry, no more");
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /rate-limiting/);
+});
+
+test("an audio stream that fails for another reason is not retried", async () => {
+  const { calls } = await gatedAudioResolve([{ exitCode: 1, stderr: "ERROR: [youtube] x: Video unavailable" }]);
+  assert.equal(calls, 1);
+});
+
 test("audio resolve does NOT fall back to the HLS master (audio extraction failure fails cleanly)", async () => {
   const { api, plugin: p } = await activated({
     exec: rules([
